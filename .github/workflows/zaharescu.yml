@@ -1,0 +1,127 @@
+name: Zaharescu verification
+on:
+  push:
+    branches: [ci/zaharescu-lean437]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'nakanoh/formal-papers'
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      LEAN_NUM_THREADS: "3"
+      TARGET: PaperLib.NumberTheory.DiophantineApproximation.Zaharescu
+      PROOF: 405aedacb60ae0a31a90a4419d14199f234ed520
+    steps:
+      - name: Check out the proof commit and its PaperLib dependencies
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: 405aedacb60ae0a31a90a4419d14199f234ed520
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/
+            /lean-toolchain
+            /lakefile.toml
+            /lake-manifest.json
+            /PaperLib.lean
+            /PaperLib/AlgebraicGeometry/LangWeilHypersurface/BombieriBound.lean
+            /PaperLib/AlgebraicGeometry/LangWeilHypersurface/CurveZetaEuler.lean
+            /PaperLib/AlgebraicGeometry/LangWeilHypersurface/FunctionFieldWeil.lean
+            /PaperLib/AlgebraicGeometry/LangWeilHypersurface/ZetaSchmidt.lean
+            /PaperLib/AlgebraicGeometry/RationalPoint/Basic.lean
+            /PaperLib/AlgebraicGeometry/RationalPoint/Projective.lean
+            /PaperLib/NumberTheory/Analytic/FareyArcs/Defs.lean
+            /PaperLib/NumberTheory/ArithmeticGeometry/HasseWeilZeta.lean
+            /PaperLib/NumberTheory/DiophantineApproximation/VinogradovBootstrap.lean
+            /PaperLib/NumberTheory/DiophantineApproximation/Zaharescu.lean
+            /PaperLib/NumberTheory/DiophantineApproximation/Zaharescu/BurgessEstimates.lean
+            /PaperLib/NumberTheory/DiophantineApproximation/Zaharescu/BurgessMoments.lean
+            /PaperLib/NumberTheory/DiophantineApproximation/Zaharescu/BurgessSquarefree.lean
+            /PaperLib/NumberTheory/DiophantineApproximation/Zaharescu/IwaniecAppendix.lean
+            /PaperLib/NumberTheory/DiophantineApproximation/Zaharescu/IwaniecAux.lean
+            /PaperLib/NumberTheory/DiophantineApproximation/Zaharescu/Lemma1.lean
+            /PaperLib/NumberTheory/DiophantineApproximation/Zaharescu/Lemma1Aux.lean
+            /PaperLib/NumberTheory/DiophantineApproximation/Zaharescu/Lemma34.lean
+            /PaperLib/NumberTheory/DiophantineApproximation/Zaharescu/ZaharescuProof.lean
+            /PaperLib/NumberTheory/FunctionField/QuadraticField.lean
+            /PaperLib/NumberTheory/FunctionField/ZetaSeries.lean
+            /PaperLib/NumberTheory/LegendreSymbol/QuadraticWeilBound.lean
+      - name: Check source policy and install the pinned toolchain
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$PROOF"
+          python3 scripts/check_source_options.py PaperLib/NumberTheory/DiophantineApproximation/Zaharescu{.lean,/*.lean}
+          curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none --no-modify-path
+          export PATH="$HOME/.elan/bin:$PATH"
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          lean --version
+          df -h .
+      - name: Fetch the exact manifest revisions and upstream caches
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import concurrent.futures, json, pathlib, subprocess
+          def checkout(p):
+              dst = pathlib.Path('.lake/packages') / p['name']
+              dst.mkdir(parents=True)
+              def git(*args):
+                  subprocess.run(['git', *args], cwd=dst, check=True)
+              git('init', '-q')
+              git('remote', 'add', 'origin', p['url'])
+              git('fetch', '--depth=1', 'origin', p['rev'])
+              git('checkout', '-q', p['rev'])
+          with concurrent.futures.ThreadPoolExecutor(4) as pool:
+              list(pool.map(checkout, json.load(open('lake-manifest.json'))['packages']))
+          PY
+          lake exe mathlib/cache get "$TARGET"
+          lake cache get --package=TauCeti --mappings-only
+          echo "LAKE_ARTIFACT_CACHE=true" >> "$GITHUB_ENV"
+          echo "LAKE_RESTORE_ARTIFACTS=true" >> "$GITHUB_ENV"
+          df -h .
+      - name: Build the entire selected import closure from a clean PaperLib tree
+        run: |
+          set -euo pipefail
+          test ! -e .lake/build/lib/lean/PaperLib
+          lake build --no-ansi
+          df -h .
+      - name: Check original type and print dependencies on axioms
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/audit.lean" <<'LEAN'
+          import PaperLib.NumberTheory.DiophantineApproximation.Zaharescu
+          import PaperLib.NumberTheory.LegendreSymbol.QuadraticWeilBound
+          import PaperLib.NumberTheory.DiophantineApproximation.Zaharescu.ZaharescuProof
+          import PaperLib.NumberTheory.DiophantineApproximation.Zaharescu.Lemma34
+          import PaperLib.NumberTheory.DiophantineApproximation.Zaharescu.IwaniecAppendix
+          import PaperLib.NumberTheory.DiophantineApproximation.Zaharescu.Lemma1
+
+          #print axioms FiniteField.abs_sum_quadraticChar_eval_le_of_monic_not_isSquare
+          #print axioms Zaharescu.burgess_squarefree_saving
+          #print axioms Zaharescu.zaharescu_lemma1
+          #print axioms Zaharescu.zaharescu_lemma1_coprime
+          #print axioms Zaharescu.iwaniec_appendix_corollary
+          #print axioms Zaharescu.zaharescu_lemma3
+          #print axioms Zaharescu.zaharescu_lemma4
+          #print axioms Zaharescu.zaharescu_quad_distInt_bound_of_H_bound
+          #print axioms Zaharescu.zaharescu_quad_distInt_bound_of_weil
+          #print axioms PaperLib.Real.zaharescu_quad_distInt_bound
+          #print axioms PaperLib.Real.zaharescu_quad_exists_int_approx
+          #print axioms PaperLib.Real.zaharescu_quad_distInt_rat_bound
+
+          namespace PaperLib.Real
+          open _root_.Real
+          example {ε : ℝ} (hε : 0 < ε) :
+              ∃ C : ℝ, 0 < C ∧ ∀ (ξ : ℝ) (N : ℕ), 1 ≤ N →
+                ∃ n : ℕ, 1 ≤ n ∧ n ≤ N ∧ distInt ((n : ℝ) ^ 2 * ξ) ≤ C * (N : ℝ) ^ (-(4 / 7 : ℝ) + ε) :=
+            zaharescu_quad_distInt_bound hε
+          end PaperLib.Real
+          LEAN
+          lake env lean "$RUNNER_TEMP/audit.lean"
+      - name: Check modules, lint, kernel and axiom allowlist
+        run: |
+          set -euo pipefail
+          lake build --no-ansi runLinter axioms kernel-check module-system
+          lake exe module-system "$TARGET"
+          python3 scripts/reverse_cone_ci.py --execute --no-build --with-axioms PaperLib/NumberTheory/DiophantineApproximation/Zaharescu{.lean,/*.lean}
